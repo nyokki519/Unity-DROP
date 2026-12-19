@@ -22,10 +22,21 @@ export class DropSettings {
   return null;
  }
  async state(){
-  const state=await this.base(),config=this.current(state.config);
-  const r=await this.pool(config).fetch('https://pool.internal/status',{method:'POST',body:JSON.stringify({config})});
+  const state=await this.base(),config=this.current(state.config),pool=this.pool(config);
+  const request=(path,body)=>pool.fetch('https://pool.internal/'+path,{method:'POST',body:JSON.stringify(body)});
+  let r=await request('status',{config});
   if(!r.ok)throw Error('settings_unavailable');
-  return {revision:state.revision,eventId:config.eventId,day:String(Math.floor(config.eventId/100)),current:await r.json(),defaults:{totalDraws:state.config.totalDraws,inventory:state.config.inventory}};
+  let current=await r.json();
+  const matches=()=>current?.eventId===config.eventId&&current?.totalDraws===config.totalDraws&&tiers.every(t=>current?.inventory?.[t]===config.inventory[t]);
+  // The settings Durable Object is authoritative. Heal a stale day pool before
+  // reporting inventory or allowing another draw; configure preserves drawn counts.
+  if(!matches()){
+   r=await request('configure',{config,operationId:crypto.randomUUID()});
+   if(!r.ok)throw Error('settings_reconcile_failed');
+   current=await r.json();
+   if(!matches())throw Error('settings_reconcile_failed');
+  }
+  return {revision:state.revision,eventId:config.eventId,day:String(Math.floor(config.eventId/100)),current,defaults:{totalDraws:state.config.totalDraws,inventory:state.config.inventory}};
  }
  async fetch(request){
   return this.ctx.blockConcurrencyWhile(async()=>{
@@ -33,7 +44,10 @@ export class DropSettings {
    const path=new URL(request.url).pathname;
    if(path==='/state')return json(await this.state());
    const state=await this.base(),config=this.current(state.config),body=await request.json();
-   if(path==='/draw')return this.pool(config).fetch('https://pool.internal/draw',{method:'POST',body:JSON.stringify({...body,config})});
+   if(path==='/draw'){
+    await this.state(); // Reconcile the live pool with the saved settings before drawing.
+    return this.pool(config).fetch('https://pool.internal/draw',{method:'POST',body:JSON.stringify({...body,config})});
+   }
    if(path!=='/update')return json({error:'not_found'},404);
    if(!body||Object.keys(body).some(k=>!['revision','eventId','totalDraws','rare','secret'].includes(k))||!Number.isSafeInteger(body.revision)||body.revision<0||!Number.isSafeInteger(body.eventId)||![body.totalDraws,body.rare,body.secret].every(Number.isSafeInteger)||body.totalDraws<1||body.totalDraws>100000||body.rare<0||body.secret<0||body.rare+body.secret>body.totalDraws)return json({error:'invalid_counts'},400);
    if(body.eventId!==config.eventId)return json({error:'event_changed'},409);

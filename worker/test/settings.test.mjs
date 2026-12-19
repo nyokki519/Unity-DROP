@@ -20,6 +20,11 @@ try{
  let state=await(await call('state')).json();assert.equal(state.current.drawn.total,1);assert.equal(state.current.remaining.total,2);
  r=await call('update',{eventId:state.eventId,revision:0,totalDraws:5,rare:1,secret:1});assert.equal(r.status,200);
  state=await r.json();assert.equal(state.revision,1);assert.equal(state.current.totalDraws,5);assert.equal(state.current.remaining.total,4);assert.equal(state.current.drawn.common,1);
+ // Simulate an out-of-sync day pool. Reading settings must reconcile it to the saved config.
+ const staleConfig={eventId:state.eventId,poolRevision:3,totalDraws:7,inventory:{secret:1,rare:1,common:5}};
+ const stalePool=await pools.get(String(state.eventId)).fetch(new Request('https://pool.internal/configure',{method:'POST',body:JSON.stringify({config:staleConfig,operationId:uuid()})}));
+ assert.equal(stalePool.status,200);
+ state=await(await call('state')).json();assert.equal(state.current.totalDraws,5);assert.equal(state.current.inventory.rare,1);assert.equal(state.current.inventory.secret,1);assert.equal(state.current.inventory.common,3);assert.equal(state.current.drawn.common,1);assert.equal(state.current.remaining.total,4);
  r=await call('draw',{requestId:uuid(),userId:user});assert.equal((await r.json()).replayed,true);assert.equal((await(await call('state')).json()).current.drawn.total,1);
  r=await call('update',{eventId:state.eventId,revision:1,totalDraws:2,rare:1,secret:1});assert.equal(r.status,409);assert.equal((await r.json()).error,'counts_below_drawn');
  assert.equal((await(await call('state')).json()).revision,1);
